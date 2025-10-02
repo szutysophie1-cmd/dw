@@ -1,0 +1,536 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Endless Runner</title>
+<style>
+  * {
+    margin: 0; padding: 0; box-sizing: border-box;
+  }
+  body {
+    background: linear-gradient(#70c5ce, #fff);
+    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    overflow: hidden;
+    user-select: none;
+  }
+  canvas {
+    display: block;
+    margin: 0 auto;
+    background: #87ceeb;
+    border: 2px solid #333;
+    border-radius: 10px;
+    background-image:
+      linear-gradient(to top, #4a90e2 1px, transparent 1px),
+      linear-gradient(to right, #4a90e2 1px, transparent 1px);
+    background-size: 40px 40px;
+  }
+  #ui {
+    position: fixed;
+    top: 10px;
+    left: 50%;
+    transform: translateX(-50%);
+    color: #222;
+    font-weight: bold;
+    font-size: 20px;
+    text-shadow: 1px 1px 2px #fff;
+    user-select: none;
+    width: 300px;
+    display: flex;
+    justify-content: space-between;
+  }
+  #message {
+    position: fixed;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    font-size: 30px;
+    font-weight: bold;
+    color: #d33;
+    text-shadow: 2px 2px 5px #000;
+    display: none;
+  }
+  button#restartBtn {
+    position: fixed;
+    top: 70%;
+    left: 50%;
+    transform: translateX(-50%);
+    padding: 12px 30px;
+    font-size: 18px;
+    background: #4a90e2;
+    border: none;
+    border-radius: 6px;
+    color: white;
+    cursor: pointer;
+    box-shadow: 0 4px 6px rgba(0,0,0,0.3);
+    display: none;
+  }
+  button#restartBtn:hover {
+    background: #357ABD;
+  }
+</style>
+</head>
+<body>
+
+<div id="ui">
+  <div>Score: <span id="score">0</span></div>
+  <div>Coins: <span id="coins">0</span></div>
+  <div>Power-Up: <span id="powerup">None</span></div>
+</div>
+
+<div id="message">Game Over</div>
+<button id="restartBtn">Restart</button>
+
+<canvas id="game" width="800" height="400"></canvas>
+
+<script>
+(() => {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width;
+  const H = canvas.height;
+
+  const scoreEl = document.getElementById('score');
+  const coinsEl = document.getElementById('coins');
+  const powerupEl = document.getElementById('powerup');
+  const messageEl = document.getElementById('message');
+  const restartBtn = document.getElementById('restartBtn');
+
+  // Game constants
+  const GRAVITY = 0.8;
+  const FLOOR_Y = H - 60;
+  const PLAYER_WIDTH = 40;
+  const PLAYER_HEIGHT = 60;
+  const OBSTACLE_WIDTH = 30;
+  const OBSTACLE_GAP_MIN = 180;
+  const OBSTACLE_GAP_MAX = 300;
+  const COIN_SIZE = 20;
+  const POWERUP_SIZE = 30;
+
+  // Controls explanation:
+  // Up Arrow = Jump
+  // Down Arrow = Slide
+  // Right Arrow (hold while running) = Dash (speed boost)
+  
+  // Player States: running, jumping, sliding, dashing, falling (game over)
+
+  class Player {
+    constructor() {
+      this.reset();
+    }
+    reset() {
+      this.x = 100;
+      this.y = FLOOR_Y - PLAYER_HEIGHT;
+      this.vy = 0;
+      this.width = PLAYER_WIDTH;
+      this.height = PLAYER_HEIGHT;
+      this.state = 'running'; // running, jumping, sliding, dashing, dead
+      this.slideTimer = 0;
+      this.dashTimer = 0;
+      this.coins = 0;
+      this.score = 0;
+      this.powerup = null;
+      this.powerupTimer = 0;
+      this.dead = false;
+      this.color = '#222';
+      this.shadowColor = '#111';
+    }
+    update(input, deltaTime) {
+      if (this.dead) return;
+
+      // Gravity and vertical movement
+      if (this.state !== 'running' && this.state !== 'sliding') {
+        this.vy += GRAVITY;
+        this.y += this.vy;
+
+        // Land check
+        if (this.y >= FLOOR_Y - this.height) {
+          this.y = FLOOR_Y - this.height;
+          this.vy = 0;
+          if (this.state === 'jumping') this.state = 'running';
+          if (this.state === 'falling') this.dead = true;
+        }
+      }
+
+      // Input-based state changes
+      if (this.state === 'running' || this.state === 'dashing') {
+        if (input.upPressed && this.state !== 'jumping') {
+          this.vy = -15;
+          this.state = 'jumping';
+        } else if (input.downPressed && this.state !== 'sliding') {
+          this.state = 'sliding';
+          this.slideTimer = 400; // ms slide duration
+          this.height = PLAYER_HEIGHT / 2;
+          this.y = FLOOR_Y - this.height;
+        }
+      }
+
+      // Sliding timer
+      if (this.state === 'sliding') {
+        this.slideTimer -= deltaTime;
+        if (this.slideTimer <= 0) {
+          this.state = 'running';
+          this.height = PLAYER_HEIGHT;
+          this.y = FLOOR_Y - this.height;
+        }
+      }
+
+      // Dashing (right arrow hold) increases speed and score gain
+      if (input.rightPressed && !this.dead) {
+        if (this.state !== 'dashing') {
+          this.state = 'dashing';
+          this.dashTimer = 1000; // dash max duration in ms
+        }
+      }
+
+      if (this.state === 'dashing') {
+        this.dashTimer -= deltaTime;
+        if (this.dashTimer <= 0 || !input.rightPressed) {
+          this.state = 'running';
+        }
+      }
+
+      // Powerup timer
+      if (this.powerup) {
+        this.powerupTimer -= deltaTime;
+        if (this.powerupTimer <= 0) {
+          this.powerup = null;
+        }
+      }
+    }
+    draw(ctx) {
+      ctx.save();
+
+      // Shadow
+      ctx.fillStyle = this.shadowColor;
+      ctx.beginPath();
+      ctx.ellipse(this.x + this.width/2, FLOOR_Y + 10, this.width/2, 10, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Player body
+      ctx.fillStyle = this.color;
+      if (this.state === 'sliding') {
+        ctx.fillRect(this.x, this.y + this.height/2, this.width, this.height/2);
+      } else {
+        ctx.fillRect(this.x, this.y, this.width, this.height);
+      }
+
+      // Add eyes (simple)
+      ctx.fillStyle = '#fff';
+      ctx.beginPath();
+      ctx.arc(this.x + 12, this.y + 15, 6, 0, Math.PI * 2);
+      ctx.arc(this.x + this.width - 12, this.y + 15, 6, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#000';
+      ctx.beginPath();
+      ctx.arc(this.x + 12, this.y + 15, 3, 0, Math.PI * 2);
+      ctx.arc(this.x + this.width - 12, this.y + 15, 3, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Powerup glow if active
+      if (this.powerup) {
+        ctx.strokeStyle = this.powerup === 'shield' ? 'cyan' : 'yellow';
+        ctx.lineWidth = 4;
+        ctx.strokeRect(this.x - 4, this.y - 4, this.width + 8, this.height + 8);
+      }
+
+      ctx.restore();
+    }
+  }
+
+  class Obstacle {
+    constructor(x, type) {
+      this.x = x;
+      this.type = type; // 'low' or 'high'
+      this.width = OBSTACLE_WIDTH;
+      if (type === 'low') {
+        this.height = 40;
+        this.y = FLOOR_Y - this.height;
+      } else {
+        this.height = 70;
+        this.y = FLOOR_Y - this.height - 20;
+      }
+      this.color = '#b33';
+    }
+    update(speed, deltaTime) {
+      this.x -= speed * deltaTime / 16;
+    }
+    draw(ctx) {
+      ctx.fillStyle = this.color;
+      ctx.fillRect(this.x, this.y, this.width, this.height);
+    }
+    collides(player) {
+      let px = player.x, py = player.y, pw = player.width, ph = player.height;
+      if (player.state === 'sliding') {
+        ph = player.height; // sliding height is smaller
+        py = player.y;
+      }
+      return !(px + pw < this.x || px > this.x + this.width || py + ph < this.y || py > this.y + this.height);
+    }
+  }
+
+  class Coin {
+    constructor(x, y) {
+      this.x = x;
+      this.y = y;
+      this.size = COIN_SIZE;
+      this.color = '#f9d71c';
+      this.collected = false;
+      this.rotation = 0;
+    }
+    update(speed, deltaTime) {
+      this.x -= speed * deltaTime / 16;
+      this.rotation += 0.1;
+    }
+    draw(ctx) {
+      if (this.collected) return;
+      ctx.save();
+      ctx.translate(this.x + this.size / 2, this.y + this.size / 2);
+      ctx.rotate(this.rotation);
+      ctx.fillStyle = this.color;
+      ctx.beginPath();
+      ctx.moveTo(-this.size/2, 0);
+      for (let i=0; i<5; i++) {
+        ctx.lineTo(i%2===0 ? this.size/4 : this.size/2, 0);
+        ctx.rotate(Math.PI / 5);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+    collides(player) {
+      let px = player.x, py = player.y, pw = player.width, ph = player.height;
+      if (player.state === 'sliding') {
+        ph = player.height;
+        py = player.y;
+      }
+      return px < this.x + this.size && px + pw > this.x && py < this.y + this.size && py + ph > this.y;
+    }
+  }
+
+  class Powerup {
+    constructor(x, y, type) {
+      this.x = x;
+      this.y = y;
+      this.type = type; // 'shield' or 'speed'
+      this.size = POWERUP_SIZE;
+      this.active = true;
+      this.color = type === 'shield' ? 'cyan' : 'gold';
+      this.rotation = 0;
+    }
+    update(speed, deltaTime) {
+      this.x -= speed * deltaTime / 16;
+      this.rotation += 0.05;
+    }
+    draw(ctx) {
+      if (!this.active) return;
+      ctx.save();
+      ctx.translate(this.x + this.size / 2, this.y + this.size / 2);
+      ctx.rotate(this.rotation);
+      ctx.strokeStyle = this.color;
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(0, 0, this.size / 3, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+    collides(player) {
+      let px = player.x, py = player.y, pw = player.width, ph = player.height;
+      if (player.state === 'sliding') {
+        ph = player.height;
+        py = player.y;
+      }
+      return px < this.x + this.size && px + pw > this.x && py < this.y + this.size && py + ph > this.y;
+    }
+  }
+
+  class Game {
+    constructor() {
+      this.reset();
+      this.bindEvents();
+    }
+    reset() {
+      this.speed = 6;
+      this.distance = 0;
+      this.score = 0;
+      this.coins = 0;
+      this.obstacles = [];
+      this.coinsArr = [];
+      this.powerups = [];
+      this.spawnTimer = 0;
+      this.spawnInterval = 1500; // ms between obstacles
+      this.player = new Player();
+      this.input = { upPressed: false, downPressed: false, rightPressed: false };
+      this.gameOver = false;
+      messageEl.style.display = 'none';
+      restartBtn.style.display = 'none';
+      powerupEl.textContent = 'None';
+      scoreEl.textContent = '0';
+      coinsEl.textContent = '0';
+    }
+    bindEvents() {
+      window.addEventListener('keydown', e => {
+        if (this.gameOver) return;
+        if (e.key === 'ArrowUp') {
+          this.input.upPressed = true;
+          e.preventDefault();
+        } else if (e.key === 'ArrowDown') {
+          this.input.downPressed = true;
+          e.preventDefault();
+        } else if (e.key === 'ArrowRight') {
+          this.input.rightPressed = true;
+          e.preventDefault();
+        }
+      });
+      window.addEventListener('keyup', e => {
+        if (this.gameOver) return;
+        if (e.key === 'ArrowUp') {
+          this.input.upPressed = false;
+          e.preventDefault();
+        } else if (e.key === 'ArrowDown') {
+          this.input.downPressed = false;
+          e.preventDefault();
+        } else if (e.key === 'ArrowRight') {
+          this.input.rightPressed = false;
+          e.preventDefault();
+        }
+      });
+      restartBtn.addEventListener('click', () => {
+        this.reset();
+        this.gameLoop(performance.now());
+      });
+    }
+    spawnObstacle() {
+      // Randomly choose low or high obstacle (70% low, 30% high)
+      const type = Math.random() < 0.7 ? 'low' : 'high';
+      const x = W + 50;
+      this.obstacles.push(new Obstacle(x, type));
+
+      // Randomly spawn coins above ground or floating in air
+      if (Math.random() < 0.8) {
+        const coinY = type === 'low' ? FLOOR_Y - 100 : FLOOR_Y - 150;
+        this.coinsArr.push(new Coin(x + 40, coinY));
+      }
+
+      // Occasionally spawn powerups (~10%)
+      if (Math.random() < 0.1) {
+        const powerupType = Math.random() < 0.5 ? 'shield' : 'speed';
+        const powerupY = FLOOR_Y - 120;
+        this.powerups.push(new Powerup(x + 70, powerupY, powerupType));
+      }
+    }
+    update(deltaTime) {
+      if (this.gameOver) return;
+
+      this.spawnTimer += deltaTime;
+      if (this.spawnTimer >= this.spawnInterval) {
+        this.spawnTimer = 0;
+        this.spawnObstacle();
+
+        // Increase difficulty by lowering spawn interval and increasing speed gradually
+        if (this.spawnInterval > 700) this.spawnInterval -= 20;
+        if (this.speed < 15) this.speed += 0.05;
+      }
+
+      this.player.update(this.input, deltaTime);
+
+      // Update obstacles
+      for (let i = this.obstacles.length - 1; i >= 0; i--) {
+        this.obstacles[i].update(this.speed, deltaTime);
+        if (this.obstacles[i].x + this.obstacles[i].width < 0) {
+          this.obstacles.splice(i, 1);
+          this.score += 10;
+        } else if (!this.player.dead && this.obstacles[i].collides(this.player)) {
+          if (this.player.powerup === 'shield') {
+            // Shield absorbs hit
+            this.player.powerup = null;
+            powerupEl.textContent = 'None';
+            this.obstacles.splice(i, 1);
+          } else {
+            this.player.state = 'falling';
+            this.player.dead = true;
+            this.endGame();
+          }
+        }
+      }
+
+      // Update coins
+      for (let i = this.coinsArr.length - 1; i >= 0; i--) {
+        this.coinsArr[i].update(this.speed, deltaTime);
+        if (this.coinsArr[i].x + this.coinsArr[i].size < 0) {
+          this.coinsArr.splice(i, 1);
+        } else if (!this.coinsArr[i].collected && this.coinsArr[i].collides(this.player)) {
+          this.coinsArr[i].collected = true;
+          this.coins++;
+          this.score += 5;
+          this.coinsArr.splice(i, 1);
+        }
+      }
+
+      // Update powerups
+      for (let i = this.powerups.length - 1; i >= 0; i--) {
+        this.powerups[i].update(this.speed, deltaTime);
+        if (this.powerups[i].x + this.powerups[i].size < 0) {
+          this.powerups.splice(i, 1);
+        } else if (this.powerups[i].active && this.powerups[i].collides(this.player)) {
+          this.player.powerup = this.powerups[i].type;
+          this.player.powerupTimer = 8000; // 8 seconds duration
+          powerupEl.textContent = this.player.powerup.charAt(0).toUpperCase() + this.player.powerup.slice(1);
+          this.powerups[i].active = false;
+          this.powerups.splice(i, 1);
+        }
+      }
+
+      // Increase score with distance traveled and dash multiplier
+      this.score += (this.speed / 10) * (this.player.state === 'dashing' ? 2 : 1) * (deltaTime / 16);
+
+      scoreEl.textContent = Math.floor(this.score);
+      coinsEl.textContent = this.coins;
+    }
+    draw() {
+      ctx.clearRect(0, 0, W, H);
+
+      // Draw ground
+      ctx.fillStyle = '#3a9';
+      ctx.fillRect(0, FLOOR_Y, W, H - FLOOR_Y);
+
+      // Draw obstacles
+      this.obstacles.forEach(ob => ob.draw(ctx));
+
+      // Draw coins
+      this.coinsArr.forEach(c => c.draw(ctx));
+
+      // Draw powerups
+      this.powerups.forEach(p => p.draw(ctx));
+
+      // Draw player
+      this.player.draw(ctx);
+    }
+    endGame() {
+      this.gameOver = true;
+      messageEl.style.display = 'block';
+      restartBtn.style.display = 'block';
+    }
+    gameLoop(timestamp) {
+      if (!this.lastTime) this.lastTime = timestamp;
+      const deltaTime = timestamp - this.lastTime;
+      this.lastTime = timestamp;
+
+      this.update(deltaTime);
+      this.draw();
+
+      if (!this.gameOver) {
+        requestAnimationFrame(this.gameLoop.bind(this));
+      }
+    }
+  }
+
+  const game = new Game();
+  game.gameLoop(performance.now());
+
+})();
+</script>
+
+</body>
+</html>
